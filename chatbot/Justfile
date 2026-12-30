@@ -31,6 +31,8 @@ run_local tag="latest":
         -e MODEL_PACK_DIR=/app/models/qwen3-8-27b \
         -e UTILITY_MODEL_PACK_DIR=/app/models/qwen3-4b \
         --restart unless-stopped \
+        --log-opt max-size=100m \
+        --log-opt max-file=3 \
         zireael9797/bot:{{tag}}
 
 deploy_local tag="latest":
