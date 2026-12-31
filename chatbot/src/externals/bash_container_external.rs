@@ -3,8 +3,9 @@ use crate::externals::sandbox_janitor::take_notice;
 use crate::types::conversation::ToolResultData;
 use crate::types::media::{Image, MessageImage, OutgoingFile};
 use re_framework::Timestamp;
+use std::collections::HashMap;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -16,6 +17,13 @@ const WORKER_BUILD_CONTEXT: &str = "/app/worker";
 const GPU_DEVICE: &str = "/dev/dri/renderD128";
 
 static IMAGE_BUILD: Mutex<()> = Mutex::const_new(());
+static WORKER_LOCKS: LazyLock<std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+    LazyLock::new(Default::default);
+
+fn worker_lock(name: &str) -> Arc<Mutex<()>> {
+    let mut locks = WORKER_LOCKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    Arc::clone(locks.entry(name.to_string()).or_default())
+}
 
 fn worker_name(conversation_id: &str) -> String {
     let safe: String = conversation_id
@@ -80,6 +88,8 @@ async fn worker_state(name: &str) -> WorkerState {
 async fn ensure_worker(conversation_id: &str) -> Result<String, String> {
     let name = worker_name(conversation_id);
     let gpu = gpu_enabled(conversation_id);
+    let lock = worker_lock(&name);
+    let _guard = lock.lock().await;
     match worker_state(&name).await {
         WorkerState::Running => return Ok(name),
         WorkerState::Stopped { spec } if spec == worker_spec(&worker_image(), gpu) => {
@@ -333,6 +343,8 @@ pub async fn write_file(conversation_id: &str, path: &str, content: &str) -> Res
 
 pub async fn reset_bash(conversation_id: &str) -> Result<ToolResultData, String> {
     let name = worker_name(conversation_id);
+    let lock = worker_lock(&name);
+    let _guard = lock.lock().await;
     let _ = docker(&["rm", "-f", &name]).await;
     let msg = "Sandbox reset — a fresh environment starts on the next command.".to_string();
     Ok(ToolResultData::text(msg.clone(), msg))
