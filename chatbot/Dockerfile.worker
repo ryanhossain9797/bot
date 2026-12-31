@@ -6,18 +6,30 @@ ENV PIP_BREAK_SYSTEM_PACKAGES=1 \
     DOTNET_CLI_TELEMETRY_OPTOUT=1 \
     DOTNET_NOLOGO=1 \
     CARGO_BUILD_JOBS=4 \
-    PATH=/root/.cargo/bin:/usr/share/dotnet:/root/.dotnet/tools:/usr/local/bin:/usr/bin:/bin
+    PKG_CONFIG_PATH=/opt/local/lib/pkgconfig:/opt/local/share/pkgconfig \
+    PATH=/root/.local/bin:/opt/local/bin:/root/.cargo/bin:/usr/share/dotnet:/root/.dotnet/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    bash coreutils ca-certificates curl wget git openssh-client jq file unzip zip procps \
+    bash coreutils ca-certificates curl wget git openssh-client jq file unzip zip procps util-linux \
     python3 python3-pip python3-venv \
-    imagemagick ffmpeg fonts-dejavu fonts-liberation \
+    imagemagick ffmpeg fonts-dejavu fonts-liberation fonts-noto-core \
     pandoc poppler-utils tesseract-ocr tesseract-ocr-eng \
     ripgrep sqlite3 p7zip-full xz-utils tree \
     nodejs npm \
     libgbm1 libnss3 libatk-bridge2.0-0 libxcomposite1 libcups2 libicu-dev \
-    pkg-config libssl-dev libclang-dev cmake build-essential libvulkan-dev glslc protobuf-compiler \
+    pkg-config libssl-dev libclang-dev clang cmake meson ninja-build build-essential \
+    libvulkan-dev glslc protobuf-compiler \
+    mesa-vulkan-drivers vulkan-tools mesa-va-drivers \
+    libavcodec-dev libavformat-dev libavfilter-dev libavutil-dev libavdevice-dev \
+    libswscale-dev libswresample-dev libzimg-dev \
+    libwayland-dev libxcb1-dev libxkbcommon-dev \
+    libfontconfig-dev libharfbuzz-dev libfreetype-dev libfribidi-dev \
+    libglu1-mesa-dev libcairo2-dev libpng-dev libexif-dev zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /opt/local/bin /opt/local/lib /opt/local/include /root/.local/bin \
+    && echo /opt/local/lib > /etc/ld.so.conf.d/opt-local.conf \
+    && ldconfig
 
 RUN pip install --no-cache-dir numpy pandas matplotlib pillow requests pypandoc pytesseract yt-dlp \
     PyMuPDF pdfplumber python-docx openpyxl python-pptx beautifulsoup4 lxml
@@ -31,7 +43,8 @@ RUN mkdir -p -m 755 /etc/apt/keyrings \
 
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain nightly --profile minimal \
     && rustup component add clippy rustfmt \
-    && rustup target add x86_64-unknown-linux-gnu
+    && rustup target add x86_64-unknown-linux-gnu \
+    && sed -i 's|^\. "\$HOME/\.cargo/env"$|[ -f "$HOME/.cargo/env" ] \&\& . "$HOME/.cargo/env"|' /root/.bashrc /root/.profile
 
 RUN curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh \
     && bash /tmp/dotnet-install.sh --channel 8.0 --install-dir /usr/share/dotnet \

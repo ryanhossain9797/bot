@@ -34,3 +34,6 @@ pub mod llm {
     //     timeout_secs: 840,
     // });
 }
+pub mod sandbox {
+    pub const GPU_CONVERSATIONS: &[&str] = &[];
+}

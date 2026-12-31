@@ -25,7 +25,7 @@ pub(crate) async fn is_running(name: &str) -> bool {
     }
 }
 
-pub(crate) async fn ensure_image(image: &str, context: &str) -> Result<(), String> {
+pub(crate) async fn ensure_image(image: &str, context: &str, pull: bool) -> Result<(), String> {
     let present = docker(&["image", "inspect", image])
         .await
         .map(|o| o.status.success())
@@ -33,7 +33,12 @@ pub(crate) async fn ensure_image(image: &str, context: &str) -> Result<(), Strin
     if present {
         return Ok(());
     }
-    let out = docker(&["build", "-t", image, context]).await?;
+    let mut args = vec!["build", "-t", image];
+    if pull {
+        args.push("--pull");
+    }
+    args.push(context);
+    let out = docker(&args).await?;
     if out.status.success() {
         return Ok(());
     }

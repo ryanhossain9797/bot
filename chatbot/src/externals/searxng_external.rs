@@ -29,7 +29,7 @@ async fn is_unhealthy(name: &str) -> bool {
 }
 
 async fn ensure_searxng_image() -> Result<(), String> {
-    ensure_image(SEARXNG_IMAGE, SEARXNG_BUILD_CONTEXT).await
+    ensure_image(SEARXNG_IMAGE, SEARXNG_BUILD_CONTEXT, false).await
 }
 
 pub(crate) async fn ensure_searxng() -> Result<(), String> {

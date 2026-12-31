@@ -81,6 +81,8 @@ async fn main() -> anyhow::Result<!> {
         }
     });
 
+    tokio::spawn(externals::sandbox_janitor::run_sandbox_janitor());
+
     tokio::spawn(async {
         match externals::searxng_external::ensure_searxng().await {
             Ok(()) => println!("[startup] searxng ready"),
