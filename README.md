@@ -199,6 +199,26 @@ sandboxes and SearxNG as sibling containers. Deploys are manual for now: run `ju
 from an up-to-date `main` checkout on the bot's host. The `deploy` workflow's self-hosted runner
 is down.
 
+### Bash sandboxes
+
+Each conversation gets its own `botwork-<conversation>` container from the `bot-worker` image
+(`chatbot/Dockerfile.worker`), capped at 8 GB RAM, 6 CPUs and 512 pids.
+
+- **Image rebuilds.** The image tag is a hash of `Dockerfile.worker` plus the current month, so
+  a changed Dockerfile builds a new image on the next deploy, and an unchanged one is rebuilt
+  monthly with `--pull` for security updates. A running sandbox keeps its image. A stopped
+  sandbox whose image or GPU setting is out of date is recreated (empty) when its conversation
+  next runs a command, and so is any sandbox after `reset_bash_container`.
+- **Janitor** (`externals/sandbox_janitor.rs`). It warns the model past 20 GiB of sandbox disk
+  use and resets the sandbox past 60 GiB. It removes sandboxes that have been stopped for over
+  30 days and deletes unused `bot-worker` images. Warnings reach the model in its next
+  `run_bash_command` result.
+- **GPU (opt-in).** Conversations listed in `configuration::sandbox::GPU_CONVERSATIONS` get the
+  host's render node (`/dev/dri/renderD128`, i.e. RADV Vulkan and VA-API, never `/dev/kfd`).
+  The GPU is shared with the LLM server, and its memory can't be capped per container. If host
+  GTT use passes 32 GiB, GPU sandboxes are warned, and past 44 GiB their processes are stopped
+  (the container restarts with its files kept). Everyone else gets software Vulkan (lavapipe).
+
 ### Web search
 
 When `SEARXNG_URL` points at localhost (the default `http://localhost:8080`), the bot builds and

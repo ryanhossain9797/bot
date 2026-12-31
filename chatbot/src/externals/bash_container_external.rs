@@ -1,31 +1,105 @@
-use crate::externals::container::{docker, docker_ok, ensure_image, is_running, revive_if_present};
+use crate::externals::container::{docker, docker_ok, ensure_image, is_running};
+use crate::externals::sandbox_janitor::take_notice;
 use crate::types::conversation::ToolResultData;
 use crate::types::media::{Image, MessageImage, OutgoingFile};
+use re_framework::Timestamp;
 use std::process::Stdio;
 use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
+use tokio::sync::Mutex;
 
-const WORKER_IMAGE: &str = "bot-worker:latest";
+pub(crate) const WORKER_REPO: &str = "bot-worker";
+pub(crate) const WORKER_PREFIX: &str = "botwork-";
+pub(crate) const SPEC_LABEL: &str = "bot.worker.spec";
 const WORKER_BUILD_CONTEXT: &str = "/app/worker";
+const GPU_DEVICE: &str = "/dev/dri/renderD128";
+
+static IMAGE_BUILD: Mutex<()> = Mutex::const_new(());
 
 fn worker_name(conversation_id: &str) -> String {
     let safe: String = conversation_id
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' })
         .collect();
-    format!("botwork-{safe}")
+    format!("{WORKER_PREFIX}{safe}")
 }
 
-async fn ensure_worker(name: &str) -> Result<(), String> {
-    if revive_if_present(name).await {
-        return Ok(());
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+fn worker_tag(dockerfile: &[u8], month: &str) -> String {
+    let mut input = dockerfile.to_vec();
+    input.extend_from_slice(month.as_bytes());
+    format!("{:016x}", fnv1a(&input))
+}
+
+pub(crate) fn worker_image() -> String {
+    let dockerfile = std::fs::read(format!("{WORKER_BUILD_CONTEXT}/Dockerfile")).unwrap_or_default();
+    let month = Timestamp::now().strftime("%Y-%m").to_string();
+    format!("{WORKER_REPO}:{}", worker_tag(&dockerfile, &month))
+}
+
+fn gpu_enabled(conversation_id: &str) -> bool {
+    crate::configuration::sandbox::GPU_CONVERSATIONS.contains(&conversation_id)
+        && std::path::Path::new(GPU_DEVICE).exists()
+}
+
+fn worker_spec(image: &str, gpu: bool) -> String {
+    format!("{image} gpu={gpu}")
+}
+
+pub(crate) fn spec_has_gpu(spec: &str) -> bool {
+    spec.ends_with(" gpu=true")
+}
+
+enum WorkerState {
+    Missing,
+    Running,
+    Stopped { spec: String },
+}
+
+async fn worker_state(name: &str) -> WorkerState {
+    let format = format!("{{{{.State.Running}}}}|{{{{index .Config.Labels \"{SPEC_LABEL}\"}}}}");
+    match docker(&["inspect", "-f", &format, name]).await {
+        Ok(out) if out.status.success() => {
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            match text.split_once('|') {
+                Some(("true", _)) => WorkerState::Running,
+                Some((_, spec)) => WorkerState::Stopped { spec: spec.to_string() },
+                None => WorkerState::Stopped { spec: String::new() },
+            }
+        }
+        _ => WorkerState::Missing,
     }
-    spawn_worker(name).await
+}
+
+async fn ensure_worker(conversation_id: &str) -> Result<String, String> {
+    let name = worker_name(conversation_id);
+    let gpu = gpu_enabled(conversation_id);
+    match worker_state(&name).await {
+        WorkerState::Running => return Ok(name),
+        WorkerState::Stopped { spec } if spec == worker_spec(&worker_image(), gpu) => {
+            if docker_ok(&["start", &name]).await.is_ok() {
+                return Ok(name);
+            }
+            let _ = docker(&["rm", "-f", &name]).await;
+        }
+        WorkerState::Stopped { .. } => {
+            let _ = docker(&["rm", "-f", &name]).await;
+        }
+        WorkerState::Missing => {}
+    }
+    spawn_worker(&name, gpu).await?;
+    Ok(name)
 }
 
 pub(crate) async fn ensure_worker_image() -> Result<(), String> {
-    ensure_image(WORKER_IMAGE, WORKER_BUILD_CONTEXT).await
+    let _guard = IMAGE_BUILD.lock().await;
+    ensure_image(&worker_image(), WORKER_BUILD_CONTEXT, true).await
 }
 
 const KEY_DEST: &str = "/root/.ssh/id_ed25519";
@@ -88,22 +162,28 @@ async fn configure_git_auth(name: &str, g: &GitAuth) -> Result<(), String> {
     Ok(())
 }
 
-async fn spawn_worker(name: &str) -> Result<(), String> {
+async fn spawn_worker(name: &str, gpu: bool) -> Result<(), String> {
     ensure_worker_image().await?;
+    let image = worker_image();
     let git = git_auth();
 
     let mut args: Vec<String> = [
         "run", "-d", "--name", name,
         "--memory", "8g", "--cpus", "6", "--pids-limit", "512",
         "--security-opt", "no-new-privileges",
+        "--log-opt", "max-size=10m", "--log-opt", "max-file=2",
     ]
     .into_iter()
     .map(str::to_string)
     .collect();
+    args.extend(["--label".to_string(), format!("{SPEC_LABEL}={}", worker_spec(&image, gpu))]);
+    if gpu {
+        args.extend(["--device".to_string(), GPU_DEVICE.to_string()]);
+    }
     if let Some(g) = &git {
         args.extend(g.run_env());
     }
-    args.extend([WORKER_IMAGE, "sleep", "infinity"].into_iter().map(str::to_string));
+    args.extend([image, "sleep".to_string(), "infinity".to_string()]);
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
 
     let out = docker(&arg_refs).await?;
@@ -135,8 +215,7 @@ pub(crate) fn clip_to(s: &str, max: usize) -> String {
 }
 
 pub async fn run_bash(conversation_id: &str, command: &str) -> Result<ToolResultData, String> {
-    let name = worker_name(conversation_id);
-    ensure_worker(&name).await?;
+    let name = ensure_worker(conversation_id).await?;
 
     let out = docker(&["exec", &name, "bash", "-c", command]).await?;
     let stdout = clip_to(&String::from_utf8_lossy(&out.stdout), ACTUAL_MAX);
@@ -144,13 +223,16 @@ pub async fn run_bash(conversation_id: &str, command: &str) -> Result<ToolResult
     let code = out.status.code().unwrap_or(-1);
 
     let body = format!("exit code: {code}\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}");
+    let body = match take_notice(&name) {
+        Some(notice) => format!("{body}\n--- sandbox notice ---\n{notice}"),
+        None => body,
+    };
     let simplified = clip_to(&body, SIMPLIFIED_MAX);
     Ok(ToolResultData::text(body, simplified))
 }
 
 pub async fn pull_image(conversation_id: &str, path: &str) -> Result<MessageImage, String> {
-    let name = worker_name(conversation_id);
-    ensure_worker(&name).await?;
+    let name = ensure_worker(conversation_id).await?;
 
     let out = docker(&["exec", &name, "cat", "--", path]).await?;
     if !out.status.success() {
@@ -175,8 +257,7 @@ pub async fn pull_file(
     path: &str,
     max_bytes: usize,
 ) -> Result<OutgoingFile, String> {
-    let name = worker_name(conversation_id);
-    ensure_worker(&name).await?;
+    let name = ensure_worker(conversation_id).await?;
 
     let out = docker(&["exec", &name, "cat", "--", path]).await?;
     if !out.status.success() {
@@ -206,8 +287,7 @@ pub async fn pull_file(
 }
 
 pub async fn read_file(conversation_id: &str, path: &str) -> Result<String, String> {
-    let name = worker_name(conversation_id);
-    ensure_worker(&name).await?;
+    let name = ensure_worker(conversation_id).await?;
 
     let out = docker(&["exec", &name, "cat", "--", path]).await?;
     if !out.status.success() {
@@ -220,8 +300,7 @@ pub async fn read_file(conversation_id: &str, path: &str) -> Result<String, Stri
 }
 
 pub async fn write_file(conversation_id: &str, path: &str, content: &str) -> Result<(), String> {
-    let name = worker_name(conversation_id);
-    ensure_worker(&name).await?;
+    let name = ensure_worker(conversation_id).await?;
 
     let mut child = Command::new("docker")
         .args(["exec", "-i", &name, "tee", "--", path])
@@ -257,4 +336,25 @@ pub async fn reset_bash(conversation_id: &str) -> Result<ToolResultData, String>
     let _ = docker(&["rm", "-f", &name]).await;
     let msg = "Sandbox reset — a fresh environment starts on the next command.".to_string();
     Ok(ToolResultData::text(msg.clone(), msg))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{spec_has_gpu, worker_spec, worker_tag};
+
+    #[test]
+    fn the_image_tag_changes_with_the_dockerfile_and_the_month() {
+        let base = worker_tag(b"FROM debian:trixie-slim", "2027-01");
+        assert_eq!(base, worker_tag(b"FROM debian:trixie-slim", "2027-01"));
+        assert_ne!(base, worker_tag(b"FROM debian:trixie-slim\nRUN true", "2027-01"));
+        assert_ne!(base, worker_tag(b"FROM debian:trixie-slim", "2027-02"));
+        assert_eq!(base.len(), 16);
+    }
+
+    #[test]
+    fn the_spec_records_gpu_access() {
+        assert!(spec_has_gpu(&worker_spec("bot-worker:abc", true)));
+        assert!(!spec_has_gpu(&worker_spec("bot-worker:abc", false)));
+        assert!(!spec_has_gpu(""));
+    }
 }

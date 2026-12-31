@@ -2,6 +2,7 @@ pub mod bash_container_external;
 pub mod container;
 pub mod llm_external;
 pub mod message_external;
+pub mod sandbox_janitor;
 pub mod searxng_external;
 pub mod skill_external;
 pub mod summarize_external;
