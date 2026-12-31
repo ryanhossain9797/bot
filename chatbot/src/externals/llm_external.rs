@@ -90,7 +90,7 @@ fn session_footer(
 
     if is_group {
         lines.push(
-            format!("Reminders: in a group you default to silence — chime in when your id is @mentioned, or occasionally on your own if you genuinely add something; otherwise your whole reply must be the literal token [EMPTY] (exactly those seven characters with square brackets, nothing else — never (empty), empty, or any variant). Match the @mention id, not the name. You are {bot_name}."),
+            format!("Reminders: in a group you default to silence — reply when your id is @mentioned or someone replies to you; otherwise speak up only if a person would clearly want your input (an open question you can answer, a problem you can resolve). Announcements, news, relayed/automated posts and @everyone pings are broadcasts, not conversation — stay silent on them. When unsure, stay silent. When silent, your whole reply must be the literal token [EMPTY] (exactly those seven characters with square brackets, nothing else — never (empty), empty, or any variant). Match the @mention id, not the name. You are {bot_name}."),
         );
     }
 
