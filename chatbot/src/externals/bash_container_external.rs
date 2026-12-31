@@ -178,7 +178,7 @@ async fn spawn_worker(name: &str, gpu: bool) -> Result<(), String> {
     let git = git_auth();
 
     let mut args: Vec<String> = [
-        "run", "-d", "--name", name,
+        "run", "-d", "--init", "--name", name,
         "--memory", "8g", "--cpus", "6", "--pids-limit", "512",
         "--security-opt", "no-new-privileges",
         "--log-opt", "max-size=10m", "--log-opt", "max-file=2",
